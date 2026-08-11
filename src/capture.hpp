@@ -114,14 +114,15 @@ enum class AnnotationLayer { Redaction, Default };
 [[nodiscard]] QFont annotationTextFont(qreal size);
 /**
  * Discovers the focused monitor (name, geometry, scale). Fast: only one
- * `hyprctl monitors` call. Safe to call on the main thread to position the
- * overlay after the pixel capture has already produced a frozen frame.
+ * `niri msg --json focused-output` call. Safe to call on the main thread to
+ * position the overlay after the pixel capture has already produced a frozen
+ * frame.
  */
 [[nodiscard]] bool probeFocusedMonitor(MonitorInfo &monitor, QString &error);
 /**
- * Captures the focused monitor's pixels onto the given monitor, and its window
- * list when `includeWindows` is set. Window discovery runs alongside the screen
- * grab, so callers that never show the overlay should skip it. Pure I/O and
+ * Captures the focused monitor's pixels onto the given monitor. On niri the
+ * window list always stays empty — its IPC exposes no on-screen geometry for
+ * tiled windows — so `includeWindows` is accepted but dormant. Pure I/O and
  * image work (no GUI objects): safe on any thread.
  */
 [[nodiscard]] bool captureMonitorPixels(const MonitorInfo &monitor,
@@ -203,7 +204,7 @@ void prunePinnedSnapshots();
 [[nodiscard]] bool saveTemporarySnapshot(const QImage &image, QString path,
                                          QString &error, int quality = -1);
 [[nodiscard]] QString recognizeText(const QImage &image, QString &error);
-/** Quotes a string for a shell argument passed to omarchy-notification-send. */
+/** Quotes a string for a shell argument passed to notify-send. */
 [[nodiscard]] QString shellQuote(QString value);
 void sendCaptureNotification(const QString &message,
                              const QString &imagePath = {});

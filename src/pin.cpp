@@ -298,7 +298,7 @@ private:
     case 2:
       return QStringLiteral("Copy file path");
     case 3:
-      return QStringLiteral("Edit in omasnap");
+      return QStringLiteral("Edit in nirisnap");
     case 4:
       return QStringLiteral("Drag this image out");
     default:

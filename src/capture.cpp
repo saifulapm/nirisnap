@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
@@ -21,7 +22,6 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
-#include <QUrl>
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -134,6 +134,46 @@ ProcessResult runProcess(const QString &program, const QStringList &arguments,
           finished ? process.exitCode() : -1, finished};
 }
 
+ProcessResult runStreamingProcess(const QString &program,
+                                  const QStringList &arguments,
+                                  qsizetype expectedBytes, int timeoutMs) {
+  QProcess process;
+  process.setProcessChannelMode(QProcess::SeparateChannels);
+  process.start(program, arguments, QIODevice::ReadOnly);
+  if (!process.waitForStarted(2000))
+    return {{}, process.errorString().toUtf8(), -1, false};
+
+  QByteArray output;
+  output.reserve(std::max<qsizetype>(expectedBytes, 0));
+  const auto drain = [&process, &output] {
+    const qint64 available = process.bytesAvailable();
+    if (available <= 0)
+      return;
+    const qsizetype offset = output.size();
+    output.resize(offset + available);
+    const qint64 read = process.read(output.data() + offset, available);
+    output.resize(offset + std::max<qint64>(read, 0));
+  };
+
+  QElapsedTimer clock;
+  clock.start();
+  const auto remainingMs = [&clock, timeoutMs] {
+    return std::max<qint64>(0, timeoutMs - clock.elapsed());
+  };
+  while (remainingMs() > 0 &&
+         process.waitForReadyRead(static_cast<int>(remainingMs())))
+    drain();
+
+  const bool finished =
+      process.state() == QProcess::NotRunning ||
+      process.waitForFinished(static_cast<int>(remainingMs()));
+  if (!finished)
+    process.kill();
+  drain();
+  return {std::move(output), process.readAllStandardError(),
+          finished ? process.exitCode() : -1, finished};
+}
+
 bool copyToWaylandClipboard(const QString &mimeType, const QByteArray &payload,
                             QString &error) {
   QByteArray lastError;
@@ -193,78 +233,45 @@ bool parseMonitor(const QByteArray &json, MonitorInfo &monitor,
                   QString &error) {
   QJsonParseError parseError;
   const QJsonDocument document = QJsonDocument::fromJson(json, &parseError);
-  if (parseError.error != QJsonParseError::NoError || !document.isArray()) {
-    error = QStringLiteral("Could not parse Hyprland monitors: %1")
+  if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+    error = QStringLiteral("Could not parse niri focused output: %1")
                 .arg(parseError.errorString());
     return false;
   }
 
-  for (const QJsonValue value : document.array()) {
-    const QJsonObject object = value.toObject();
-    if (!object.value(QStringLiteral("focused")).toBool())
-      continue;
+  const QJsonObject object = document.object();
+  const QJsonObject logical =
+      object.value(QStringLiteral("logical")).toObject();
+  const qreal scale = logical.value(QStringLiteral("scale")).toDouble(1.0);
 
-    const qreal scale = object.value(QStringLiteral("scale")).toDouble(1.0);
-    const int rawWidth = object.value(QStringLiteral("width")).toInt();
-    const int rawHeight = object.value(QStringLiteral("height")).toInt();
-    const int transform = object.value(QStringLiteral("transform")).toInt();
-    int logicalWidth = qRound(rawWidth / std::max<qreal>(scale, 0.01));
-    int logicalHeight = qRound(rawHeight / std::max<qreal>(scale, 0.01));
-    if (transform == 1 || transform == 3 || transform == 5 || transform == 7)
-      std::swap(logicalWidth, logicalHeight);
+  // niri's logical block is already post-transform, so upstream's raw-pixel /
+  // transform-swap math (including their flipped-rotation fix) has no niri
+  // counterpart — rotated outputs need no handling here.
+  monitor.name = object.value(QStringLiteral("name")).toString();
+  monitor.geometry = {logical.value(QStringLiteral("x")).toInt(),
+                      logical.value(QStringLiteral("y")).toInt(),
+                      logical.value(QStringLiteral("width")).toInt(),
+                      logical.value(QStringLiteral("height")).toInt()};
+  monitor.scale = scale;
+  monitor.workspaceId = 0;
 
-    monitor.name = object.value(QStringLiteral("name")).toString();
-    monitor.geometry = {object.value(QStringLiteral("x")).toInt(),
-                        object.value(QStringLiteral("y")).toInt(), logicalWidth,
-                        logicalHeight};
-    monitor.pixelSize = {rawWidth, rawHeight};
-    monitor.scale = scale;
-    monitor.workspaceId = object.value(QStringLiteral("activeWorkspace"))
-                              .toObject()
-                              .value(QStringLiteral("id"))
-                              .toInt();
-    return !monitor.name.isEmpty() && logicalWidth > 0 && logicalHeight > 0;
+  const QJsonArray modes = object.value(QStringLiteral("modes")).toArray();
+  const int currentMode =
+      object.value(QStringLiteral("current_mode")).toInt(-1);
+  if (currentMode >= 0 && currentMode < modes.size()) {
+    const QJsonObject mode = modes.at(currentMode).toObject();
+    monitor.pixelSize = {mode.value(QStringLiteral("width")).toInt(),
+                         mode.value(QStringLiteral("height")).toInt()};
+  } else {
+    monitor.pixelSize = {qRound(monitor.geometry.width() * scale),
+                         qRound(monitor.geometry.height() * scale)};
   }
 
-  error = QStringLiteral("Hyprland did not report a focused monitor");
-  return false;
-}
-
-QVector<WindowTarget> parseWindows(const QByteArray &json,
-                                   const MonitorInfo &monitor) {
-  QVector<WindowTarget> result;
-  const QJsonDocument document = QJsonDocument::fromJson(json);
-  if (!document.isArray())
-    return result;
-
-  for (const QJsonValue value : document.array()) {
-    const QJsonObject object = value.toObject();
-    if (object.value(QStringLiteral("workspace"))
-            .toObject()
-            .value(QStringLiteral("id"))
-            .toInt() != monitor.workspaceId)
-      continue;
-
-    const QJsonArray at = object.value(QStringLiteral("at")).toArray();
-    const QJsonArray size = object.value(QStringLiteral("size")).toArray();
-    if (at.size() < 2 || size.size() < 2)
-      continue;
-
-    QRect rect(at.at(0).toInt() - monitor.geometry.x(),
-               at.at(1).toInt() - monitor.geometry.y(), size.at(0).toInt(),
-               size.at(1).toInt());
-    rect = rect.intersected(QRect(QPoint(), monitor.geometry.size()));
-    if (rect.isEmpty())
-      continue;
-
-    QString title = object.value(QStringLiteral("title")).toString();
-    if (title.isEmpty())
-      title = object.value(QStringLiteral("class"))
-                  .toString(QStringLiteral("window"));
-    result.push_back({rect, object.value(QStringLiteral("stableId")).toString(),
-                      std::move(title)});
+  if (monitor.name.isEmpty() || monitor.geometry.isEmpty()) {
+    error = QStringLiteral("niri did not report a focused output");
+    return false;
   }
-  return result;
+  return true;
 }
 
 void drawAnnotation(QPainter &painter, const Annotation &annotation) {
@@ -736,8 +743,9 @@ void paintCaptureBackground(QPainter &painter, const QRectF &bounds,
 
 bool probeFocusedMonitor(MonitorInfo &monitor, QString &error) {
   const ProcessResult monitors =
-      runProcess(QStringLiteral("hyprctl"),
-                 {QStringLiteral("monitors"), QStringLiteral("-j")});
+      runProcess(QStringLiteral("niri"),
+                 {QStringLiteral("msg"), QStringLiteral("--json"),
+                  QStringLiteral("focused-output")});
   if (!monitors.finished || monitors.exitCode != 0 ||
       !parseMonitor(monitors.output, monitor, error)) {
     if (error.isEmpty())
@@ -756,16 +764,6 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
     return false;
   }
 
-  // Window discovery is independent of the screen grab, so let the hyprctl
-  // round trip overlap the in-process output capture.
-  QProcess clients;
-  if (includeWindows) {
-    clients.setProcessChannelMode(QProcess::SeparateChannels);
-    clients.start(QStringLiteral("hyprctl"),
-                  {QStringLiteral("clients"), QStringLiteral("-j")});
-    clients.closeWriteChannel();
-  }
-
   const QString testCapture = qEnvironmentVariable("OMASNAP_TEST_CAPTURE");
   if (!testCapture.isEmpty()) {
     if (!capture.source.load(testCapture)) {
@@ -774,21 +772,50 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
                   .arg(testCapture);
       return false;
     }
-  } else if (!captureOutputSurface(monitor, capture.source, error)) {
-    if (!error.startsWith(QStringLiteral("Screen capture failed:")))
-      error = QStringLiteral("Screen capture failed: %1").arg(error);
-    return false;
+  } else {
+    // niri implements neither ext-image-copy-capture nor a Hyprland-style
+    // window IPC, so the port keeps grim for the screen grab; the window
+    // list stays empty below.
+    const QString grimGeometry = QStringLiteral("%1,%2 %3x%4")
+                                     .arg(geometry.x())
+                                     .arg(geometry.y())
+                                     .arg(geometry.width())
+                                     .arg(geometry.height());
+    // A PPM frame is three bytes per pixel plus a short header.
+    const qsizetype expectedBytes =
+        static_cast<qsizetype>(capture.monitor.pixelSize.width()) *
+            capture.monitor.pixelSize.height() * 3 +
+        64;
+    const ProcessResult grim = runStreamingProcess(
+        QStringLiteral("grim"),
+        {QStringLiteral("-t"), QStringLiteral("ppm"), QStringLiteral("-s"),
+         QString::number(capture.monitor.scale, 'g', 8),
+         QStringLiteral("-g"), grimGeometry, QStringLiteral("-")},
+        expectedBytes, 10000);
+    if (!grim.finished || grim.exitCode != 0) {
+      QString detail = QString::fromUtf8(grim.error).trimmed();
+      if (detail.isEmpty())
+        detail = grim.finished
+                     ? QStringLiteral("grim exited with code %1")
+                           .arg(grim.exitCode)
+                     : QStringLiteral("grim did not finish in time");
+      error = QStringLiteral("Screen capture failed: %1").arg(detail);
+      return false;
+    }
+    if (!capture.source.loadFromData(grim.output, "PPM")) {
+      error = QStringLiteral("Screen capture failed: could not decode %1 "
+                             "bytes of PPM data from grim")
+                  .arg(grim.output.size());
+      return false;
+    }
   }
 
   capture.previewSize = geometry.size();
 
-  if (includeWindows) {
-    if (!clients.waitForFinished(10000))
-      clients.kill();
-    else if (clients.exitCode() == 0)
-      capture.windows =
-          parseWindows(clients.readAllStandardOutput(), capture.monitor);
-  }
+  // niri exposes no on-screen geometry for tiled windows over IPC and no
+  // ext-image-copy-capture protocol, so window targets stay empty and the
+  // window picker remains dormant even when includeWindows is set.
+  Q_UNUSED(includeWindows);
   return true;
 }
 
@@ -1583,22 +1610,21 @@ QString shellQuote(QString value) {
 }
 
 void sendCaptureNotification(const QString &message, const QString &imagePath) {
-  QStringList arguments{QStringLiteral("-g"), QStringLiteral(""),
-                        QStringLiteral("--app-name"), QStringLiteral("omasnap"),
-                        message};
+  QStringList arguments{QStringLiteral("--app-name"),
+                        QStringLiteral("nirisnap"), QStringLiteral("-t"),
+                        QStringLiteral("4500")};
   if (!imagePath.isEmpty()) {
-    const QString imageUrl =
-        QUrl::fromLocalFile(imagePath).toString(QUrl::FullyEncoded);
+    // Upstream's click-to-edit rides omarchy-notification-send --exec; the
+    // qshell notification server carries the same idea as data in a
+    // `qshell-exec` hint, which also survives a shell restart.
     QString omasnap = QDir(QCoreApplication::applicationDirPath())
                           .filePath(QStringLiteral("omasnap"));
     if (!QFileInfo::exists(omasnap))
       omasnap = QStringLiteral("omasnap");
-    arguments << QStringLiteral("Click to edit") << QStringLiteral("--image")
-              << imagePath << QStringLiteral("--exec")
-              << QStringLiteral("%1 %2").arg(shellQuote(omasnap),
-                                             shellQuote(imageUrl));
+    arguments << QStringLiteral("-i") << imagePath << QStringLiteral("-h")
+              << QStringLiteral("string:qshell-exec:%1 %2")
+                     .arg(shellQuote(omasnap), shellQuote(imagePath));
   }
-  arguments << QStringLiteral("-t") << QStringLiteral("4500");
-  QProcess::startDetached(QStringLiteral("omarchy-notification-send"),
-                          arguments);
+  arguments << message;
+  QProcess::startDetached(QStringLiteral("notify-send"), arguments);
 }
