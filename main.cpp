@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
   QCommandLineParser parser;
   parser.setApplicationDescription(
       QStringLiteral("Native Wayland screenshot and annotation overlay for "
-                     "Hyprland and Omarchy."));
+                     "niri."));
   parser.addHelpOption();
   parser.addVersionOption();
   const QCommandLineOption fullscreenOption(
