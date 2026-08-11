@@ -1,1 +1,8 @@
-README.md merge=ours
+# The port rewrites README.md, and every sync rebases that rewrite onto a
+# moving upstream README. A plain three-way merge would conflict every time,
+# so pin the file to a named driver that always keeps the rebased port copy
+# (%B during rebase). Enable it once per clone:
+#   git config merge.port.driver 'cp %B %A'
+# Skim upstream README changes during review anyway — install steps or
+# controls may be worth mirroring.
+README.md merge=port

@@ -37,6 +37,17 @@ git push --force-with-lease origin niri
 Force-pushing `niri` is expected — it is a rebased patch branch, not shared
 history.
 
+Two conflict guards, since the port rewrites README.md and deletes
+`install-omarchy`:
+
+- `.gitattributes` marks README.md `merge=port`; enable the driver once per
+  clone with `git config merge.port.driver 'cp %B %A'`. During the rebase
+  `%B` is the port commit's copy, so the niri rewrite always wins and
+  upstream README changes never conflict (skim them during review anyway —
+  install steps or controls may be worth mirroring).
+- If upstream modifies `install-omarchy`, the rebase stops with a
+  modify/delete conflict: resolve with `git rm install-omarchy` and continue.
+
 ## Versioning
 
 The CMake project version is left exactly as upstream's, so
