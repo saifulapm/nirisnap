@@ -47,21 +47,32 @@ bool runTransformSmoke(QString &error) {
     error = QStringLiteral("Could not create transform-test directory");
     return false;
   }
-  const QString fakeHyprctl =
-      QDir(fakeCommands.path()).filePath(QStringLiteral("hyprctl"));
-  const QByteArray hyprctlScript = QByteArrayLiteral(
+  const QString fakeNiri =
+      QDir(fakeCommands.path()).filePath(QStringLiteral("niri"));
+  // niri reports rotated outputs with the logical block already swapped —
+  // the transform string is informational here, but faking each quarter-turn
+  // spelling still proves the parser takes geometry from `logical` and the
+  // pixel size from the (unswapped) mode.
+  const QByteArray niriScript = QByteArrayLiteral(
       "#!/usr/bin/env bash\n"
       "set -euo pipefail\n"
-      "if [[ \"${1:-}\" == \"monitors\" ]]; then\n"
-      "  printf '[{\"focused\":true,\"scale\":1.0,\"width\":300,"
-      "\"height\":200,\"transform\":%s,\"name\":\"TEST-ROTATED\","
-      "\"x\":0,\"y\":0,\"activeWorkspace\":{\"id\":7}}]\\n' "
+      "if [[ \"$*\" == *\"focused-output\"* ]]; then\n"
+      "  printf '{\"name\":\"TEST-ROTATED\","
+      "\"modes\":[{\"width\":300,\"height\":200}],\"current_mode\":0,"
+      "\"logical\":{\"x\":0,\"y\":0,\"width\":200,\"height\":300,"
+      "\"scale\":1.0,\"transform\":\"%s\"}}\\n' "
       "\"$OMASNAP_TEST_TRANSFORM\"\n"
       "else\n"
-      "  printf '[{\"workspace\":{\"id\":7},\"at\":[0,0],\"size\":[100,100],"
-      "\"title\":\"Test window\",\"stableId\":\"w1\"}]\\n'\n"
+      "  printf 'null\\n'\n"
       "fi\n");
-  if (!writeExecutable(fakeHyprctl, hyprctlScript)) {
+  const QString fakeGrim =
+      QDir(fakeCommands.path()).filePath(QStringLiteral("grim"));
+  // A failing grim keeps the no-test-capture case hermetic (the real grim
+  // would grab the live session) and proves a broken grab surfaces an error.
+  const QByteArray grimScript =
+      QByteArrayLiteral("#!/usr/bin/env bash\nexit 1\n");
+  if (!writeExecutable(fakeNiri, niriScript) ||
+      !writeExecutable(fakeGrim, grimScript)) {
     error = QStringLiteral("Could not create transform-test commands");
     return false;
   }
@@ -82,13 +93,16 @@ bool runTransformSmoke(QString &error) {
     qunsetenv("OMASNAP_TEST_CAPTURE");
     qunsetenv("OMASNAP_TEST_TRANSFORM");
   };
-  for (const int transform : {1, 3, 5, 7}) {
-    qputenv("OMASNAP_TEST_TRANSFORM", QByteArray::number(transform));
+  const QByteArrayList quarterTurns{"90", "270", "Flipped90", "Flipped270"};
+  for (const QByteArray &transform : quarterTurns) {
+    qputenv("OMASNAP_TEST_TRANSFORM", transform);
     CaptureData rotatedCapture;
+    // niri exposes no on-screen window geometry over IPC, so the window list
+    // stays empty even when discovery is requested.
     if (!captureFocusedMonitor(rotatedCapture, true, error) ||
         rotatedCapture.monitor.geometry.size() != QSize(200, 300) ||
         rotatedCapture.previewSize != QSize(200, 300) ||
-        rotatedCapture.windows.size() != 1) {
+        !rotatedCapture.windows.isEmpty()) {
       if (error.isEmpty())
         error = QStringLiteral("Quarter-turn monitor geometry was not swapped");
       restoreEnvironment();
@@ -97,7 +111,7 @@ bool runTransformSmoke(QString &error) {
   }
 
   // Callers that never show the overlay skip window discovery entirely.
-  qputenv("OMASNAP_TEST_TRANSFORM", QByteArrayLiteral("0"));
+  qputenv("OMASNAP_TEST_TRANSFORM", QByteArrayLiteral("Normal"));
   CaptureData withoutWindows;
   if (!captureFocusedMonitor(withoutWindows, false, error) ||
       withoutWindows.source.size() != QSize(300, 200) ||
@@ -109,14 +123,14 @@ bool runTransformSmoke(QString &error) {
     return false;
   }
 
-  // Without a test capture, missing output-capture protocol must fail clearly.
+  // Without a test capture the port shells out to grim; a failing grab must
+  // report an error instead of opening an empty overlay.
   qunsetenv("OMASNAP_TEST_CAPTURE");
-  CaptureData missingProtocol;
-  QString protocolError;
-  const bool captured =
-      captureFocusedMonitor(missingProtocol, false, protocolError);
-  if (captured || protocolError.isEmpty()) {
-    error = QStringLiteral("Missing output capture did not report an error");
+  CaptureData failedGrab;
+  QString grabError;
+  const bool captured = captureFocusedMonitor(failedGrab, false, grabError);
+  if (captured || grabError.isEmpty()) {
+    error = QStringLiteral("Failed screen grab did not report an error");
     restoreEnvironment();
     return false;
   }
