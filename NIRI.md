@@ -4,7 +4,7 @@ A minimal port of [tobi/omasnap](https://github.com/tobi/omasnap) to the
 niri compositor. The binary, layer namespace, and paths keep the upstream
 `omasnap` name on purpose: the smaller the diff, the cheaper every rebase.
 
-The whole port is the top commit(s) on `niri`; everything below them is
+The whole port is the top commit(s) on `main`; everything below them is
 pristine upstream.
 
 ## What differs from upstream
@@ -21,20 +21,20 @@ pristine upstream.
 
 ## Branch model
 
-- `main` — untouched mirror of upstream `tobi/omasnap` main.
-- `niri` — default branch: `main` + the port commit(s), rebased on every sync.
+One branch: `main` is upstream `tobi/omasnap` main plus the port commits on
+top, rebased on every sync. Pristine upstream needs no mirror branch here —
+it lives in tobi's repo, reachable as the `upstream` remote.
 
 ## Syncing with upstream
 
 ```bash
-gh repo sync saifulapm/nirisnap -b main   # fast-forward fork's main from tobi/omasnap
-git fetch origin
-git rebase origin/main niri
+git fetch upstream
+git rebase upstream/main main
 cmake --build build --parallel && QT_QPA_PLATFORM=offscreen ./build/omasnap-smoke /tmp/omasnap-smoke
-git push --force-with-lease origin niri
+git push --force-with-lease origin main
 ```
 
-Force-pushing `niri` is expected — it is a rebased patch branch, not shared
+Force-pushing `main` is expected — it is a rebased patch branch, not shared
 history.
 
 Two conflict guards, since the port rewrites README.md and deletes
