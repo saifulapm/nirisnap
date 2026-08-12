@@ -41,26 +41,31 @@ bool runTransformSmoke(QString &error) {
     error = QStringLiteral("Could not create transform-test directory");
     return false;
   }
-  const QString fakeHyprctl =
-      QDir(fakeCommands.path()).filePath(QStringLiteral("hyprctl"));
+  const QString fakeNiri =
+      QDir(fakeCommands.path()).filePath(QStringLiteral("niri"));
   const QString fakeGrim =
       QDir(fakeCommands.path()).filePath(QStringLiteral("grim"));
-  const QByteArray hyprctlScript = QByteArrayLiteral(
+  // niri reports rotated outputs with the logical block already swapped —
+  // the transform string is informational here, but faking each quarter-turn
+  // spelling still proves the parser takes geometry from `logical` and the
+  // pixel size from the (unswapped) mode.
+  const QByteArray niriScript = QByteArrayLiteral(
       "#!/usr/bin/env bash\n"
       "set -euo pipefail\n"
-      "if [[ \"${1:-}\" == \"monitors\" ]]; then\n"
-      "  printf '[{\"focused\":true,\"scale\":1.0,\"width\":300,"
-      "\"height\":200,\"transform\":%s,\"name\":\"TEST-ROTATED\","
-      "\"x\":0,\"y\":0,\"activeWorkspace\":{\"id\":7}}]\\n' "
+      "if [[ \"$*\" == *\"focused-output\"* ]]; then\n"
+      "  printf '{\"name\":\"TEST-ROTATED\","
+      "\"modes\":[{\"width\":300,\"height\":200}],\"current_mode\":0,"
+      "\"logical\":{\"x\":0,\"y\":0,\"width\":200,\"height\":300,"
+      "\"scale\":1.0,\"transform\":\"%s\"}}\\n' "
       "\"$OMASNAP_TEST_TRANSFORM\"\n"
       "else\n"
-      "  printf '[]\\n'\n"
+      "  printf 'null\\n'\n"
       "fi\n");
   const QByteArray grimScript =
       QByteArrayLiteral("#!/usr/bin/env bash\n"
                         "set -euo pipefail\n"
                         "cp -- \"$OMASNAP_TEST_PPM\" \"${@: -1}\"\n");
-  if (!writeExecutable(fakeHyprctl, hyprctlScript) ||
+  if (!writeExecutable(fakeNiri, niriScript) ||
       !writeExecutable(fakeGrim, grimScript)) {
     error = QStringLiteral("Could not create transform-test commands");
     return false;
@@ -77,8 +82,9 @@ bool runTransformSmoke(QString &error) {
   const QByteArray originalPath = qgetenv("PATH");
   qputenv("PATH", fakeCommands.path().toUtf8() + ':' + originalPath);
   qputenv("OMASNAP_TEST_PPM", ppmPath.toUtf8());
-  for (const int transform : {1, 3, 5, 7}) {
-    qputenv("OMASNAP_TEST_TRANSFORM", QByteArray::number(transform));
+  const QByteArrayList quarterTurns{"90", "270", "Flipped90", "Flipped270"};
+  for (const QByteArray &transform : quarterTurns) {
+    qputenv("OMASNAP_TEST_TRANSFORM", transform);
     CaptureData rotatedCapture;
     if (!captureFocusedMonitor(rotatedCapture, error) ||
         rotatedCapture.monitor.geometry.size() != QSize(200, 300) ||
