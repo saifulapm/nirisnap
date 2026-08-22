@@ -16,7 +16,7 @@ LINT_CHECKS ?= -*,clang-analyzer-*,bugprone-*,performance-*,misc-*
 all: build
 
 configure:
-	$(CMAKE) -S . -B $(BUILD_DIR) -G $(GENERATOR) \
+	$(CMAKE) -S . -B $(BUILD_DIR) -G "$(GENERATOR)" \
 		-DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
 		-DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
 		-DCMAKE_INSTALL_PREFIX=$(PREFIX)
